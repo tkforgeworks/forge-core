@@ -41,6 +41,44 @@ void main() {
     expect(auth.current.session, FakeForgeAuth.fakeSession); // unchanged
   });
 
+  test('signInWithApple follows the scripted result', () async {
+    final auth = FakeForgeAuth();
+    addTearDown(auth.dispose);
+    expect(await auth.signInWithApple(), isA<ForgeAuthSuccess>());
+    expect(auth.current.session, FakeForgeAuth.fakeSession);
+    expect(auth.appleSignIns, 1);
+    await auth.signOut();
+    auth.appleResult = const ForgeAuthFailure(
+      ForgeAuthError.misconfigured,
+      'off',
+    );
+    expect(
+      ((await auth.signInWithApple()) as ForgeAuthFailure).error,
+      ForgeAuthError.misconfigured,
+    );
+    expect(auth.appleSignIns, 2);
+    expect(auth.current.isSignedIn, isFalse);
+  });
+
+  test('linkApple adds an Apple identity, or follows the script', () async {
+    final auth = FakeForgeAuth();
+    addTearDown(auth.dispose);
+    expect(
+      ((await auth.linkApple()) as ForgeAuthFailure).error,
+      ForgeAuthError.sessionMissing,
+    );
+    auth.signIn(tim);
+    final linked = await auth.linkApple();
+    final session = (linked as ForgeAuthSuccess).session;
+    expect(session.has(ForgeIdentityProvider.apple), isTrue);
+    expect(session.identities.single.identityId, 'fake-apple-link');
+    expect(auth.current.event, ForgeAuthEvent.userUpdated);
+    auth.linkAppleResult = const ForgeAuthCancelled();
+    expect(await auth.linkApple(), const ForgeAuthCancelled());
+    expect(auth.linkAppleCalls, 3);
+    expect(auth.linkGoogleCalls, 0);
+  });
+
   test('email flows record calls and follow their scripted results', () async {
     final auth = FakeForgeAuth();
     addTearDown(auth.dispose);

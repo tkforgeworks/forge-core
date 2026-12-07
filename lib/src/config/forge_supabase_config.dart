@@ -16,21 +16,25 @@ class ForgeSupabaseConfig {
     required this.publishableKey,
     this.googleWebClientId = '',
     this.authRedirectUrl = '',
+    this.appleSignIn = false,
   });
 
-  /// Reads [urlDefine], [publishableKeyDefine] and [googleWebClientIdDefine]
-  /// from the build's `--dart-define`s; each is empty when absent.
+  /// Reads [urlDefine], [publishableKeyDefine], [googleWebClientIdDefine]
+  /// and [appleSignInDefine] from the build's `--dart-define`s; each is
+  /// empty (or false) when absent.
   /// [authRedirectUrl] is app code, not configuration: pass the app's own
   /// custom scheme.
   const ForgeSupabaseConfig.fromEnvironment({this.authRedirectUrl = ''})
     : url = const String.fromEnvironment(urlDefine),
       publishableKey = const String.fromEnvironment(publishableKeyDefine),
-      googleWebClientId = const String.fromEnvironment(googleWebClientIdDefine);
+      googleWebClientId = const String.fromEnvironment(googleWebClientIdDefine),
+      appleSignIn = const bool.fromEnvironment(appleSignInDefine);
 
   /// `--dart-define` names.
   static const urlDefine = 'FORGE_SUPABASE_URL';
   static const publishableKeyDefine = 'FORGE_SUPABASE_PUBLISHABLE_KEY';
   static const googleWebClientIdDefine = 'FORGE_GOOGLE_WEB_CLIENT_ID';
+  static const appleSignInDefine = 'FORGE_APPLE_SIGN_IN';
 
   /// The project URL, `https://<ref>.supabase.co`.
   final String url;
@@ -58,11 +62,21 @@ class ForgeSupabaseConfig {
   /// `SupabaseForgeAuth` asserts on it.
   final String authRedirectUrl;
 
+  /// Whether the app offers Sign in with Apple (`FORGE_APPLE_SIGN_IN=true`).
+  /// A flag, not an id: the native flow on iOS uses the app's bundle id and
+  /// the OAuth flow elsewhere runs through Supabase, whose Apple provider
+  /// holds the Services ID and client secret. Both need the provider set up
+  /// on the Supabase project first.
+  final bool appleSignIn;
+
   /// True when the app can reach a Supabase project at all.
   bool get isConfigured => url.isNotEmpty && publishableKey.isNotEmpty;
 
   /// True when Google sign-in can be offered.
   bool get hasGoogle => isConfigured && googleWebClientId.isNotEmpty;
+
+  /// True when Sign in with Apple can be offered.
+  bool get hasApple => isConfigured && appleSignIn;
 
   @override
   bool operator ==(Object other) =>
@@ -71,15 +85,21 @@ class ForgeSupabaseConfig {
           other.url == url &&
           other.publishableKey == publishableKey &&
           other.googleWebClientId == googleWebClientId &&
-          other.authRedirectUrl == authRedirectUrl;
+          other.authRedirectUrl == authRedirectUrl &&
+          other.appleSignIn == appleSignIn;
 
   @override
-  int get hashCode =>
-      Object.hash(url, publishableKey, googleWebClientId, authRedirectUrl);
+  int get hashCode => Object.hash(
+    url,
+    publishableKey,
+    googleWebClientId,
+    authRedirectUrl,
+    appleSignIn,
+  );
 
   /// Never prints the key.
   @override
   String toString() =>
       'ForgeSupabaseConfig(${isConfigured ? url : 'unconfigured'}'
-      '${hasGoogle ? ', google' : ''})';
+      '${hasGoogle ? ', google' : ''}${hasApple ? ', apple' : ''})';
 }
