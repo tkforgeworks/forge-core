@@ -86,8 +86,17 @@ come from cheesy-scribe's planning ticket CHEESE-57.
 - **Providers in v0.1: Google (native, Android) and email/password**, with
   required email confirmation, forgot-password, Resend as the project's
   custom SMTP, and identity linking (`linkIdentityWithIdToken` for Google,
-  `updateUser` to add a password). Apple sign-in and everything it needs
-  (.p8, Vault token, revocation, rotation job) wait for the first iOS app.
+  `updateUser` to add a password). **v0.2 adds Apple (FC-14)**: native on
+  iOS/macOS (`AppleIdTokenSource`, `signInWithIdToken`, name saved with
+  `updateUser` because Apple sends it once), Supabase OAuth everywhere else
+  (Android: `getOAuthSignInUrl`/`getLinkIdentityUrl` launched through a
+  seam, then awaited: `signedIn` → success, back in the app with no
+  redirect within `oauthGrace` → cancelled, an `error=` redirect →
+  failure). Turned on by the `FORGE_APPLE_SIGN_IN` define
+  (`ForgeSupabaseConfig.hasApple`); the Services ID and client secret live
+  only in the Supabase provider (`docs/apple-setup.md`, secret made by
+  `scripts/apple-client-secret.mjs`, expires every 6 months). Token
+  revocation on deletion and Apple's server notifications are FC-15.
 - **Sign-in is optional for the apps**: it only turns on backup. The package
   never reads or writes app storage; what happens to local data on sign-out
   or deletion is the app's call (cheese keeps it, with an erase option).
@@ -127,12 +136,21 @@ under `test/`; `docs/` holds the setup guides. Public names are prefixed
 `Forge`. Supabase types never appear in the public API: `ForgeSession`,
 `ForgeAuthState`, `ForgeAuthResult` (sealed: success / cancelled /
 failure(`ForgeAuthError`)) are the plain types. Sign-in providers are
-abstracted behind sources (`GoogleIdTokenSource`) so the auth logic is unit
+abstracted behind sources (`GoogleIdTokenSource`, `AppleIdTokenSource`;
+`SupabaseForgeAuth` also takes `platform`, `lifecycle`, `launchUrl` and
+`oauthGrace` seams for the OAuth path) so the auth logic is unit
 tested with a scripted source and a `GoTrueClient` over `http`'s
 `MockClient` (no network, no platform plugin; give it an in-memory
 `GotrueAsyncStorage` or the PKCE calls assert, and build each mocked
 `http.Response` with `request: request` or postgrest-dart's parser hits a
 null check); the plugin wrapper itself is thin and verified on a device.
+OAuth gotchas (FC-14): supabase_flutter, not `handleLink`, exchanges an
+OAuth `code` redirect (its own app_links observer, `detectSessionInUri`),
+and turns an `error=` redirect into an error on `onAuthStateChange`, with
+the redirect's `error_code` in `AuthException.statusCode`;
+`onAuthStateChange` replays its latest event or error to each new
+listener. `changes` drops (and logs) stream errors, since the calls report
+their own failures.
 Data calls return `ForgeResult<T>` (`ForgeOk` / `ForgeFailed(ForgeDataError)`)
 and auth calls `ForgeAuthResult`; nothing public throws. `supabase/templates/` holds the auth
 mail templates apps paste into the dashboard; `bin/sync_supabase.dart`
@@ -268,13 +286,18 @@ function secrets, and anything the app adoption exposes.
   it on a device. **v0.1.0 final cut from rc.12's code** (this status
   change only), re-pinned by cheesy-scribe 0.3.0.
 
+- 2026-12-07: **`v0.2.0/main`** open for the Cheesy Scribe 1.0 Apple epic
+  (CHEESE-73). FC-14 Sign in with Apple built on
+  `v0.2.0/FC-14-sign-in-with-apple` (`sign_in_with_apple` and
+  `url_launcher` are now direct dependencies; no new `ForgeAuthError`
+  values). FC-15 (Apple token revocation + server notifications) next.
+
 ## Next actions
 
 1. **v0.1.0 released** (2026-10-19; FC-3..13 all done, the Supabase
    project for cheesy-scribe deployed and verified). Next work opens a new
    release branch (`v0.1.1/main` or `v0.2.0/main`) from `main`. Candidates:
-   email change (templates exist, no API yet), Apple sign-in when an iOS
-   app exists, a `keep_newer` emulation in `FakeForgeEntriesRepository`
+   email change (templates exist, no API yet), a `keep_newer` emulation in `FakeForgeEntriesRepository`
    (cheesy-scribe's race test subclasses the fake for it).
 2. forge-ui v0.2 (FU-2..6) ships the sign-in panel/screen, account
    settings, typed confirm sheet and provider branding alongside, so shape
