@@ -71,15 +71,32 @@ select vault.create_secret('https://<ref>.supabase.co', 'forge_project_url');
 select vault.create_secret('<the FORGE_PURGE_TOKEN value>', 'forge_purge_token');
 ```
 
+With Sign in with Apple, also the five Apple secrets (values in the app's
+1Password item; `apple-setup.md`, "Revocation and notifications"):
+
 ```sh
-for f in forge-purge forge-delete-request forge-delete-confirm; do
+supabase secrets set \
+  APPLE_TEAM_ID=<Team ID> APPLE_KEY_ID=<Key ID> \
+  APPLE_BUNDLE_ID=<Bundle ID> APPLE_SERVICES_ID=<Services ID> \
+  "APPLE_PRIVATE_KEY=$(op read "op://<vault>/<App> · Sign in with Apple/<key file>.p8")" \
+  --project-ref "$REF"
+```
+
+```sh
+for f in forge-purge forge-delete-request forge-delete-confirm forge-apple-notifications; do
   supabase functions deploy "$f" --project-ref "$REF" --use-api --no-verify-jwt
 done
+supabase functions deploy forge-apple-token --project-ref "$REF" --use-api
 ```
 
 `--use-api` bundles server-side (no Docker); `--no-verify-jwt` because the
-callers are the database and the website, not users. No `supabase link` is
-needed for these.
+callers are the database, the website and Apple, not users.
+`forge-apple-token` is the exception: its caller is the signed-in app, so it
+keeps JWT verification. No `supabase link` is needed for these. Deploy the
+Apple functions even when the app has no Sign in with Apple yet: without
+the secrets they answer 503 and do nothing, and `forge-purge` only needs
+them once a user has a stored Apple token. Then register the notification
+endpoint on the App ID (`apple-setup.md`, portal step 6).
 
 ## 4. Dashboard-only settings
 
@@ -93,6 +110,7 @@ see `email-setup.md`).
 
 `select jobname, schedule from cron.job` shows `forge-purge` and
 `forge-prune-deletion-tokens`; `supabase functions list --project-ref` shows
-the three functions; the smoke files under forge-core's `supabase/smoke/`
+the five functions (`forge-apple-token` with JWT verification on, the rest
+off); the smoke files under forge-core's `supabase/smoke/`
 run clean against the project (they roll back); `docs/deletion.md` has the
 end-to-end check for the purge and the web path.

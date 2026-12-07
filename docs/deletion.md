@@ -19,10 +19,38 @@ release as sign-in.
    the same function while any account stays flagged, so a failed purge is
    retried until it succeeds.
 3. **The purge function** checks the shared token, then for each flagged
-   account deletes the user's Storage objects (every bucket, prefix
-   `<user_id>/`, walking folders), the user's Vault secrets if an app stores
-   any, and finally the auth user, which cascades to `accounts` and every
-   app table that follows the cascade rule. It logs ids only.
+   account: revokes the user's Apple token if one is stored (below), deletes
+   the user's Storage objects (every bucket, prefix `<user_id>/`, walking
+   folders), the user's Vault secrets (`forge_delete_user_secrets`: every
+   `forge_user_<user_id>_*` secret), and finally the auth user, which
+   cascades to `accounts` and every app table that follows the cascade rule.
+   A failing step leaves the account flagged for the next run and is
+   reported with its `step`. It logs ids only.
+
+## The Apple step (FC-15)
+
+Apple requires that deleting an account created with Sign in with Apple
+revokes the user's Apple tokens. The app hands the server a revocable token
+after every Apple sign-in (`forge-apple-token`, see `apple-setup.md`), kept
+in Vault as `forge_user_<user_id>_apple` with the client id it was issued to
+(bundle ID for the iOS sheet, Services ID for the OAuth flow). Before
+anything else is deleted, the purge reads it (`forge_read_apple_token`) and
+posts it to `https://appleid.apple.com/auth/revoke` with a client secret it
+mints for that client id:
+
+- no stored token: no Apple call at all;
+- 200, or 400 `invalid_grant` (already revoked or expired): carry on, so a
+  retry is harmless;
+- network error, 5xx or any other 400: the account fails with `step:
+  "apple"` and stays flagged; `pg_cron` retries in 15 minutes;
+- a stored token but missing `APPLE_*` secrets: also `step: "apple"`, never
+  a silent skip.
+
+An account that signed in with Apple before the token capture shipped has
+nothing stored and is purged without a revoke; the user can remove the app
+under their Apple ID by hand. Apple's `account-delete` notification
+(`forge-apple-notifications`) flags the account the same way
+`request_account_deletion()` does, through `forge_flag_account_deletion`.
 
 Nothing is kept: no anonymised copy, no soft-delete beyond the flag that
 exists only until the purge runs. The privacy policy states the purge
@@ -76,7 +104,8 @@ select vault.create_secret('https://'||'<ref>'||'.supabase.co', 'forge_project_u
 select vault.create_secret('<the token>', 'forge_purge_token');
 
 # 3. The function, bundled server-side; no JWT check because the caller is
-#    the database, not a user.
+#    the database, not a user. With Sign in with Apple, set the APPLE_*
+#    secrets first (apple-setup.md).
 supabase functions deploy forge-purge --project-ref "$REF" --use-api --no-verify-jwt
 
 # 4. The migration (supabase/migrations/*_forge_purge.sql): trigger + cron.
