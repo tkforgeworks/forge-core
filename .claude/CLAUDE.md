@@ -21,6 +21,7 @@ and this repo holds the canonical copy** (decided 2026-10-17). forge-ui's
 | Format check | `dart format --output=none --set-exit-if-changed .` |
 | Analyze | `flutter analyze` |
 | Test | `flutter test` |
+| Edge Function tests | `mise exec deno@2.9.8 -- deno test --allow-env --allow-net=127.0.0.1 supabase/functions` (also `deno lint`, and `deno fmt --check` on the Apple and purge files: `_shared/mail.ts` and the two `forge-delete-*` entry points predate `deno fmt`) |
 
 `dart format` ignores `analysis_options.yaml` excludes, so every `.dart` file
 in the repo (including any under `docs/`) must be formatted.
@@ -95,8 +96,22 @@ come from cheesy-scribe's planning ticket CHEESE-57.
   failure). Turned on by the `FORGE_APPLE_SIGN_IN` define
   (`ForgeSupabaseConfig.hasApple`); the Services ID and client secret live
   only in the Supabase provider (`docs/apple-setup.md`, secret made by
-  `scripts/apple-client-secret.mjs`, expires every 6 months). Token
-  revocation on deletion and Apple's server notifications are FC-15.
+  `scripts/apple-client-secret.mjs`, expires every 6 months). **FC-15**:
+  after each Apple sign-in or link, `SupabaseForgeAuth` hands the
+  `forge-apple-token` Edge Function (JWT verified) the native authorization
+  code or the session's `providerRefreshToken` (OAuth; GoTrue returns it
+  **once**, on the PKCE exchange, issued to the first Apple Client ID, the
+  Services ID); the function redeems or validates it with Apple, refuses a
+  token whose `sub` is not one of the caller's Apple identities, and stores
+  `{token, tokenType, clientId}` in Vault as `forge_user_<id>_apple`.
+  `forge-purge` revokes it first (`step: "apple"` on failure, retried by
+  cron). `forge-apple-notifications` (no JWT; JWS verified against Apple's
+  JWKS with `jsr:@panva/jose`) handles `consent-revoked` (sign out
+  everywhere, forget the token) and `account-delete` (flag for the purge).
+  The functions mint 5-minute client secrets from `APPLE_TEAM_ID`,
+  `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_BUNDLE_ID`,
+  `APPLE_SERVICES_ID`; migration `20261207120000_forge_apple.sql` holds the
+  service-role-only helpers.
 - **Sign-in is optional for the apps**: it only turns on backup. The package
   never reads or writes app storage; what happens to local data on sign-out
   or deletion is the app's call (cheese keeps it, with an erase option).
@@ -110,7 +125,8 @@ come from cheesy-scribe's planning ticket CHEESE-57.
   (`request_account_deletion()`, `set_username(text)`). The username is
   never prefilled from the provider.
 - The purge is attempted when the flag is set and retried by `pg_cron`
-  (through `pg_net`, key in Vault) every 15 minutes. Storage objects are
+  (through `pg_net`, key in Vault) every 15 minutes. A stored Apple token is
+  revoked first (FC-15). Storage objects are
   deleted through the Storage API, recursively under `<bucket>/<user_id>/`,
   walking every bucket with no per-app config.
 - Web-deletion confirmation tokens are stored hashed in a private schema.
@@ -290,7 +306,13 @@ function secrets, and anything the app adoption exposes.
   (CHEESE-73). FC-14 Sign in with Apple built on
   `v0.2.0/FC-14-sign-in-with-apple` (`sign_in_with_apple` and
   `url_launcher` are now direct dependencies; no new `ForgeAuthError`
-  values). FC-15 (Apple token revocation + server notifications) next.
+  values). FC-15 (Apple token revocation + server notifications) built
+  on `v0.2.0/FC-15-apple-token-revocation`: Edge Function logic lives in
+  `handler.ts` with dependencies injected and Deno tests beside it;
+  `index.ts` is wiring only (`forge-purge` was split the same way). Not
+  yet deployed: needs the migration + `supabase/smoke/apple.sql` run on the
+  live project, the five `APPLE_*` secrets, the two new functions deployed
+  and the notification endpoint registered on the App ID.
 
 ## Next actions
 
