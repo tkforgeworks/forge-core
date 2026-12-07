@@ -17,6 +17,8 @@ the device.
 | Username (optional, user-entered) | Display | Personal info → Name | Contact Info → Name | Until the account is deleted |
 | Account ID (Supabase user id) | Authentication, linking data to the account | Personal info → User IDs | Identifiers → User ID | Until the account is deleted |
 | Google account identity (if linked) | Sign-in | Personal info → User IDs | Identifiers → User ID | Until unlinked or deleted |
+| Apple ID identity (if linked): Apple's user id, the email Apple shares (often a private relay address), the name on the first Apple sign-in | Sign-in | Personal info → User IDs, Email address, Name | Identifiers → User ID; Contact Info → Email Address, Name | Until unlinked or deleted |
+| Apple refresh token (if signed in with Apple), encrypted in Supabase Vault | Revoking the Apple sign-in when the account is deleted (Apple guideline 5.1.1(v)); never used to call Apple otherwise | Not declared: an access credential, not user data (Tim to confirm) | Not declared, same reason (Tim to confirm) | Until the account is deleted, or until the user stops using Sign in with Apple for the app |
 | {{USER_DATA}} (the app's entries) | App functionality: backup and sync between the user's devices | App activity → Other user-generated content | User Content → Other User Content | Until deleted in the app or with the account |
 
 Declared for every row: **linked to the user**, **not used for tracking**,
@@ -25,7 +27,13 @@ Declared for every row: **linked to the user**, **not used for tracking**,
 [Supabase](https://supabase.com/privacy) (database, authentication, hosted
 in {{REGION}}), [Resend](https://resend.com/legal/privacy-policy)
 (sign-in and deletion emails). Deleted data is purged within
-{{PURGE_WINDOW}}; nothing is kept, anonymised or otherwise.
+{{PURGE_WINDOW}}; nothing is kept, anonymised or otherwise. For an account
+with Sign in with Apple, the purge first revokes the app's Apple tokens, so
+the app no longer appears under the user's Apple ID → "Sign in with Apple".
+Apple's notifications are honoured: when a user stops using Sign in with
+Apple for the app, they are signed out everywhere and the stored token is
+dropped (the account stays); when the Apple ID itself is deleted, the
+account is deleted as above.
 
 ## Feedback relay (only apps with the in-app form)
 
@@ -52,6 +60,7 @@ Android itself reports to Google Play.
 ## Store compliance checklist (before any build with sign-in reaches testers)
 
 - [ ] Google and email/password sign-in on Android (Google **and** Apple on iOS when an iOS app exists)
+- [ ] With Sign in with Apple: token revocation on deletion deployed (`forge-apple-token`, `forge-purge` with the `APPLE_*` secrets) and the notification endpoint registered on the App ID (`docs/apple-setup.md`)
 - [ ] In-app account deletion in the same build as sign-in
 - [ ] Deletion page and form live at `tkforgeworks.com/privacy/{{APP_SLUG}}/delete-account/`; URL entered in Play Console (App content → Account deletion) and in Data safety
 - [ ] Privacy policy live at `tkforgeworks.com/privacy/{{APP_SLUG}}/`, naming Supabase and its region, Resend, the purge window and both deletion paths

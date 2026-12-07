@@ -30,6 +30,14 @@ class _FakeApple implements AppleIdTokenSource {
   }
 }
 
+class _FakeGoogleSource implements GoogleIdTokenSource {
+  @override
+  Future<GoogleIdToken> idToken() async => const GoogleIdToken('google.id');
+
+  @override
+  Future<void> signOut() async {}
+}
+
 const _token = AppleIdToken(
   'apple.id.token',
   rawNonce: 'raw-nonce',
@@ -738,6 +746,170 @@ void main() {
           ForgeAuthError.misconfigured,
         );
       });
+    });
+  });
+
+  group('Apple token hand-off for revocation (FC-15)', () {
+    late List<Map<String, String>> handed;
+    late List<String?> logs;
+    late StreamController<AppLifecycleState> lifecycle;
+    late StreamController<Uri> links;
+    late sb.GoTrueClient gotrue;
+    late List<Uri> launched;
+    Object? storeFailure;
+
+    setUp(() {
+      handed = [];
+      logs = [];
+      launched = [];
+      storeFailure = null;
+      lifecycle = StreamController<AppLifecycleState>.broadcast();
+      links = StreamController<Uri>.broadcast();
+      addTearDown(lifecycle.close);
+      addTearDown(links.close);
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logs.add(message);
+      addTearDown(() => debugPrint = print);
+    });
+
+    /// [providerRefresh] is what GoTrue's PKCE exchange returns as
+    /// `provider_refresh_token` (Apple's refresh token).
+    (int, Object) handler(http.Request r, {String? providerRefresh}) =>
+        switch (r.url.queryParameters['grant_type']) {
+          'password' => (200, _session(_emailOnly)),
+          'pkce' => (
+            200,
+            {
+              ..._session(_emailAndApple),
+              'provider_token': 'apple-access',
+              'provider_refresh_token': ?providerRefresh,
+            },
+          ),
+          _ when r.url.path.endsWith('/user/identities/authorize') => (
+            200,
+            {'url': _appleAuthorizeUrl},
+          ),
+          _ => (200, _session(_appleOnly)),
+        };
+
+    SupabaseForgeAuth auth({
+      TargetPlatform platform = TargetPlatform.iOS,
+      AppleIdTokenSource? apple,
+      String? providerRefresh = 'apple-refresh',
+    }) {
+      gotrue = client((r) => handler(r, providerRefresh: providerRefresh));
+      final a = SupabaseForgeAuth(
+        gotrue,
+        google: _FakeGoogleSource(),
+        apple: apple ?? _FakeApple(token: _token),
+        emailRedirectUrl: _redirect,
+        links: links.stream,
+        platform: platform,
+        lifecycle: lifecycle.stream,
+        launchUrl: (url) async {
+          launched.add(url);
+          return true;
+        },
+        storeAppleToken: (body) async {
+          handed.add(body);
+          if (storeFailure != null) throw storeFailure!;
+        },
+      );
+      addTearDown(a.dispose);
+      return a;
+    }
+
+    Future<ForgeAuthResult> viaOAuth(
+      SupabaseForgeAuth a,
+      Future<ForgeAuthResult> Function() start,
+    ) async {
+      final pending = start();
+      while (launched.isEmpty) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await pumpEventQueue();
+      final uri = Uri.parse('$_redirect?code=abc');
+      links.add(uri);
+      await gotrue.getSessionFromUrl(uri);
+      final result = await pending;
+      await pumpEventQueue();
+      return result;
+    }
+
+    test('native sign-in hands over the authorization code', () async {
+      expect(await auth().signInWithApple(), isA<ForgeAuthSuccess>());
+      await pumpEventQueue();
+      expect(handed, [
+        {'clientKind': 'native', 'authorizationCode': 'auth-code'},
+      ]);
+    });
+
+    test('native linking hands it over too', () async {
+      final a = auth();
+      await a.signInWithEmail('tim@example.com', 'hunter22');
+      expect(await a.linkApple(), isA<ForgeAuthSuccess>());
+      await pumpEventQueue();
+      expect(handed, [
+        {'clientKind': 'native', 'authorizationCode': 'auth-code'},
+      ]);
+    });
+
+    test(
+      'OAuth sign-in hands over the session\'s provider refresh token',
+      () async {
+        final a = auth(platform: TargetPlatform.android);
+        expect(await viaOAuth(a, a.signInWithApple), isA<ForgeAuthSuccess>());
+        expect(handed, [
+          {'clientKind': 'oauth', 'refreshToken': 'apple-refresh'},
+        ]);
+      },
+    );
+
+    test('OAuth linking hands it over too', () async {
+      final a = auth(platform: TargetPlatform.android);
+      await a.signInWithEmail('tim@example.com', 'hunter22');
+      expect(await viaOAuth(a, a.linkApple), isA<ForgeAuthSuccess>());
+      expect(handed, [
+        {'clientKind': 'oauth', 'refreshToken': 'apple-refresh'},
+      ]);
+    });
+
+    test('no provider refresh token: nothing handed over, logged', () async {
+      final a = auth(platform: TargetPlatform.android, providerRefresh: null);
+      expect(await viaOAuth(a, a.signInWithApple), isA<ForgeAuthSuccess>());
+      expect(handed, isEmpty);
+      expect(logs.single, contains('no Apple refresh token'));
+    });
+
+    test(
+      'a failed hand-off never fails the sign-in; logs the type only',
+      () async {
+        storeFailure = StateError('server said auth-code was bad');
+        expect(await auth().signInWithApple(), isA<ForgeAuthSuccess>());
+        await pumpEventQueue();
+        expect(handed, hasLength(1));
+        expect(logs, [
+          'forge_core: storing the Apple token for revocation failed '
+              '(StateError)',
+        ]);
+      },
+    );
+
+    test('not for Google, email, or an Apple attempt that failed', () async {
+      final a = auth(
+        apple: _FakeApple(
+          failure: const AppleIdTokenException(
+            AppleIdTokenFailure.cancelled,
+            'canceled',
+          ),
+        ),
+      );
+      await a.signInWithEmail('tim@example.com', 'hunter22');
+      await a.signInWithGoogle();
+      expect(await a.signInWithApple(), const ForgeAuthCancelled());
+      expect(await a.linkApple(), const ForgeAuthCancelled());
+      await pumpEventQueue();
+      expect(handed, isEmpty);
     });
   });
 

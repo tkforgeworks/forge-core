@@ -165,6 +165,15 @@ class SupabaseForgeAuth implements ForgeAuth {
   /// return to the app may precede the redirect before the attempt counts
   /// as cancelled, and [oauthCallbackTimeout] bounds the wait for a session
   /// once the redirect has arrived.
+  ///
+  /// [storeAppleToken] hands the server what it needs to revoke the user's
+  /// Apple tokens when the account is deleted (FC-15): after every
+  /// successful Apple sign-in or link it gets
+  /// `{clientKind: native, authorizationCode}` (iOS, macOS) or
+  /// `{clientKind: oauth, refreshToken}` (the session's provider refresh
+  /// token, elsewhere). [ForgeCore] wires it to the `forge-apple-token` Edge
+  /// Function. Best effort and not awaited: a failure is logged by type and
+  /// never fails the sign-in.
   SupabaseForgeAuth(
     this._auth, {
     this._google,
@@ -176,6 +185,7 @@ class SupabaseForgeAuth implements ForgeAuth {
     Future<bool> Function(Uri url)? launchUrl,
     this._oauthGrace = const Duration(seconds: 2),
     this._oauthCallbackTimeout = const Duration(seconds: 30),
+    this._storeAppleToken,
   }) : assert(
          isValidRedirectUrl(emailRedirectUrl),
          'emailRedirectUrl "$emailRedirectUrl" is not a valid URL. A scheme '
@@ -244,6 +254,7 @@ class SupabaseForgeAuth implements ForgeAuth {
   final Future<bool> Function(Uri url) _launch;
   final Duration _oauthGrace;
   final Duration _oauthCallbackTimeout;
+  final Future<void> Function(Map<String, String> body)? _storeAppleToken;
   StreamSubscription<Uri>? _links;
 
   /// Set while an Apple OAuth attempt waits, to hear its redirect arrive.
@@ -391,7 +402,10 @@ class SupabaseForgeAuth implements ForgeAuth {
       );
       return _success(response.user);
     });
-    if (result is ForgeAuthSuccess) await _saveAppleName(token);
+    if (result is ForgeAuthSuccess) {
+      await _saveAppleName(token);
+      _handOffNativeCode(token);
+    }
     return result;
   }
 
@@ -408,7 +422,7 @@ class SupabaseForgeAuth implements ForgeAuth {
     final token = await _appleToken();
     if (token is ForgeAuthResult) return token;
     token as AppleIdToken;
-    return _guard(() async {
+    final result = await _guard(() async {
       final response = await _auth.linkIdentityWithIdToken(
         provider: sb.OAuthProvider.apple,
         idToken: token.idToken,
@@ -416,6 +430,30 @@ class SupabaseForgeAuth implements ForgeAuth {
       );
       return _success(response.user);
     });
+    if (result is ForgeAuthSuccess) _handOffNativeCode(token);
+    return result;
+  }
+
+  void _handOffNativeCode(AppleIdToken token) => _handOffAppleToken({
+    'clientKind': 'native',
+    'authorizationCode': token.authorizationCode,
+  });
+
+  /// Sends [body] to [_storeAppleToken] without waiting. Logs the error
+  /// type only: the body holds a code or token.
+  void _handOffAppleToken(Map<String, String> body) {
+    final store = _storeAppleToken;
+    if (store == null) return;
+    unawaited(() async {
+      try {
+        await store(body);
+      } catch (e) {
+        debugPrint(
+          'forge_core: storing the Apple token for revocation failed '
+          '(${e.runtimeType})',
+        );
+      }
+    }());
   }
 
   static const _appleMisconfigured = ForgeAuthFailure(
@@ -488,6 +526,7 @@ class SupabaseForgeAuth implements ForgeAuth {
     // (the replay is delivered in the first microtask after listening,
     // long before the user can finish on Apple's page).
     var armed = false;
+    String? providerRefreshToken;
     Timer? timer;
     var redirected = false;
     final states = _auth.onAuthStateChange.listen(
@@ -504,7 +543,10 @@ class SupabaseForgeAuth implements ForgeAuth {
                     (i) => i.provider == 'apple',
                   )
             : state.event == sb.AuthChangeEvent.signedIn;
-        if (done) finish(_success(user));
+        if (done) {
+          providerRefreshToken = state.session?.providerRefreshToken;
+          finish(_success(user));
+        }
       },
       onError: (Object error) {
         if (armed) finish(oauthFailure(error));
@@ -547,7 +589,21 @@ class SupabaseForgeAuth implements ForgeAuth {
         timer?.cancel();
         timer = Timer(_oauthGrace, () => finish(const ForgeAuthCancelled()));
       });
-      return await outcome.future;
+      final result = await outcome.future;
+      if (result is ForgeAuthSuccess) {
+        // GoTrue redeemed Apple's code with the Services ID and returns
+        // Apple's refresh token once, on this session.
+        final refresh = providerRefreshToken;
+        if (refresh == null || refresh.isEmpty) {
+          debugPrint(
+            'forge_core: no Apple refresh token on the session; '
+            'nothing to revoke later',
+          );
+        } else {
+          _handOffAppleToken({'clientKind': 'oauth', 'refreshToken': refresh});
+        }
+      }
+      return result;
     } on sb.AuthException catch (e) {
       return ForgeAuthFailure(mapAuthException(e), describe(e));
     } catch (e) {

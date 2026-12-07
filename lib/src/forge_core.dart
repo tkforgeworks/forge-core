@@ -37,6 +37,9 @@ class ForgeCore {
          client.auth,
          google: google,
          apple: apple,
+         storeAppleToken: apple == null
+             ? null
+             : (body) => _storeAppleToken(client, body),
          emailRedirectUrl: config.authRedirectUrl,
          links: links,
        ) {
@@ -71,6 +74,24 @@ class ForgeCore {
       // SupabaseForgeAuth leaves those redirects to it, so each link is
       // handled exactly once.
       links: AppLinks().uriLinkStream,
+    );
+  }
+
+  /// Hands an Apple authorization code or refresh token to the
+  /// `forge-apple-token` Edge Function (FC-15), which keeps a revocable
+  /// token in Vault for account deletion. The session's access token goes
+  /// in explicitly: the client's own header may not have caught up with a
+  /// sign-in that finished a moment ago.
+  static Future<void> _storeAppleToken(
+    sb.SupabaseClient client,
+    Map<String, String> body,
+  ) async {
+    final session = client.auth.currentSession;
+    if (session == null) throw StateError('no session');
+    await client.functions.invoke(
+      'forge-apple-token',
+      body: body,
+      headers: {'Authorization': 'Bearer ${session.accessToken}'},
     );
   }
 

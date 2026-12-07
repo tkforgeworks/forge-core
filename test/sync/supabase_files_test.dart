@@ -26,6 +26,21 @@ void main() {
     expect(owned, contains('functions/forge-purge/index.ts'));
     expect(owned, contains('functions/_shared/mail.ts'));
     expect(owned, contains('templates/confirmation.html'));
+    // FC-15: the Apple migration, both new functions and the shared module.
+    expect(owned, contains('migrations/20261207120000_forge_apple.sql'));
+    expect(
+      owned,
+      containsAll([
+        'functions/_shared/apple.ts',
+        'functions/forge-apple-token/index.ts',
+        'functions/forge-apple-token/handler.ts',
+        'functions/forge-apple-token/deno.json',
+        'functions/forge-apple-notifications/index.ts',
+        'functions/forge-apple-notifications/handler.ts',
+        'functions/forge-apple-notifications/deno.json',
+        'functions/forge-purge/handler.ts',
+      ]),
+    );
     expect(owned.where((p) => p.startsWith('smoke/')), isEmpty);
     expect(owned, equals([...owned]..sort()));
   });

@@ -77,7 +77,11 @@ redirect brings the session back (`ForgeAuthCancelled` if the user returns
 to the app without finishing). It is offered only when
 `FORGE_APPLE_SIGN_IN=true`, and the Android flow also needs
 `authRedirectUrl`; the Apple Developer and Supabase setup is in
-[`docs/apple-setup.md`](docs/apple-setup.md).
+[`docs/apple-setup.md`](docs/apple-setup.md). After each Apple sign-in the
+package hands a revocable Apple token to the `forge-apple-token` Edge
+Function, so deleting the account also revokes the app's Apple access, as
+Apple requires; Apple's server notifications (consent revoked, Apple ID
+deleted) are handled by `forge-apple-notifications`.
 
 Email and password go through the same result type, plus
 `ForgeAuthEmailSent` for the steps that wait on an inbox:

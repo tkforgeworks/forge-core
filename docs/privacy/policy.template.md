@@ -34,12 +34,14 @@ you send us feedback (both below).
 
 ## If you sign in
 
-You can sign in with a Google account or with an email address and
-password. Either way an account is created for you with
+You can sign in with a Google account, with your Apple ID, or with an email
+address and password.<!-- Drop "with your Apple ID" if the app has no Sign in with Apple. --> Either way an account is created for you with
 [Supabase](https://supabase.com/privacy), the service that runs our sign-in
 and database, hosted in {{REGION}}. The account holds:
 
-- your email address (from Google, or the one you typed)
+- your email address (from Google or Apple, or the one you typed; with
+  Apple's "Hide My Email" it is a private relay address that forwards to
+  you)
 - a username, if you choose to set one in the app
 - a random account ID that links your data to you
 - the {{USER_DATA}} you create, which are copied to the account and kept
@@ -52,7 +54,15 @@ service, from an @tkforgeworks.com address. If you sign in with Google,
 Google's own policy applies to that step
 ([Google's Privacy Policy](https://policies.google.com/privacy)); we
 receive your email address and a Google account identifier, nothing else
-from your Google account.
+from your Google account. If you sign in with Apple, Apple's policy
+applies to that step ([Apple's Privacy Policy](https://www.apple.com/legal/privacy/));
+we receive the email address Apple shares, an Apple account identifier
+and, the first time only, the name you let Apple share. We also keep an
+Apple sign-in token, encrypted, for one purpose: to cancel the app's
+access to your Apple ID when you delete your account. If you stop using
+Sign in with Apple for this app in your Apple ID settings, we sign you out
+everywhere and discard that token; if you delete your Apple ID, we delete
+your account here too.
 
 Your data in the account is encrypted in transit, visible only to you (the
 database enforces that per row), and used for nothing but showing it back
@@ -63,7 +73,9 @@ to you on your devices. We don't read it, analyse it, or share it.
 Signing out keeps your {{USER_DATA}} on the phone unless you tick "also
 erase this phone". Deleting your account removes everything stored in it on
 our side, including every {{USER_DATA_SINGULAR}}, within {{PURGE_WINDOW}}.
-Nothing is kept, in anonymised form or otherwise. You can delete from the
+Nothing is kept, in anonymised form or otherwise. If you signed in with
+Apple, deleting also revokes the app's access to your Apple ID. You can
+delete from the
 app (Account → Delete account) or, if you no longer have the app, at
 [tkforgeworks.com/privacy/{{APP_SLUG}}/delete-account](https://tkforgeworks.com/privacy/{{APP_SLUG}}/delete-account/):
 enter your address and confirm from the email we send.
