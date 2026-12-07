@@ -1,8 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart'
+    show AppLifecycleListener, AppLifecycleState;
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
+import 'package:url_launcher/url_launcher.dart' as launcher;
 
+import 'apple_id_token_source.dart';
 import 'forge_auth_result.dart';
 import 'forge_session.dart';
 import 'google_id_token_source.dart';
@@ -19,12 +23,23 @@ abstract class ForgeAuth {
   ForgeAuthState get current;
 
   /// Emits [current] first, then every change. A broadcast stream: listen
-  /// from as many places as you like.
+  /// from as many places as you like. It never emits an error: failures
+  /// (a rejected OAuth redirect, a failed token refresh) are reported by the
+  /// call that caused them, or not at all, so a listener needs no `onError`.
   Stream<ForgeAuthState> get changes;
 
   /// Native Google sign-in: the account picker, then the ID token exchanged
   /// with Supabase. Never throws; every outcome is a [ForgeAuthResult].
   Future<ForgeAuthResult> signInWithGoogle();
+
+  /// Sign in with Apple. On iOS and macOS it is Apple's native sheet and
+  /// the identity token exchanged with Supabase, like Google. Elsewhere
+  /// (Android) it is Supabase's OAuth flow in a browser tab, and the call
+  /// waits for the outcome: [ForgeAuthSuccess] once the redirect has
+  /// brought the session back, [ForgeAuthCancelled] when the user returns
+  /// to the app without signing in. Needs `FORGE_APPLE_SIGN_IN` (otherwise
+  /// [ForgeAuthError.misconfigured] before any UI). Never throws.
+  Future<ForgeAuthResult> signInWithApple();
 
   /// Creates an email/password account. With confirmation required (every
   /// tkforgeworks project) the result is [ForgeAuthEmailSent] and the
@@ -59,6 +74,12 @@ abstract class ForgeAuth {
   /// Supabase project. On success [changes] emits `userUpdated` with the
   /// new identity list.
   Future<ForgeAuthResult> linkGoogle();
+
+  /// Attaches the user's Apple ID to the signed-in account: natively on iOS
+  /// and macOS, through Supabase's OAuth flow elsewhere (awaited the same
+  /// way as [signInWithApple]). Same preconditions and errors as
+  /// [linkGoogle]; on success [changes] emits the new identity list.
+  Future<ForgeAuthResult> linkApple();
 
   /// Removes one sign-in method. Refused as [ForgeAuthError.lastSignInMethod]
   /// when it is the only one, before any request.
@@ -123,18 +144,38 @@ class ForgeMailLink {
 
 /// [ForgeAuth] over a Supabase client. [google] is null when the build has
 /// no web client ID, in which case [signInWithGoogle] and [linkGoogle]
-/// report [ForgeAuthError.misconfigured]. [emailRedirectUrl] is where
-/// confirmation and reset mails send the user back to (the app's custom
-/// scheme).
+/// report [ForgeAuthError.misconfigured]; [apple] likewise for the Apple
+/// calls on every platform (Android never asks it for a token, but its
+/// presence is what turns Apple on). [emailRedirectUrl] is where
+/// confirmation and reset mails, and Apple's OAuth flow, send the user back
+/// to (the app's redirect URL).
 class SupabaseForgeAuth implements ForgeAuth {
   /// [links] is the stream of URIs that open the app (app_links'
   /// `uriLinkStream`, which on mobile includes the one the app was launched
   /// with); every mail link on it is completed with [handleLink].
+  ///
+  /// Apple's OAuth flow (everywhere but iOS and macOS) relies on
+  /// supabase_flutter's own deep-link handling to exchange the redirect's
+  /// `code` for a session (`Supabase.initialize`, as [ForgeCore.initialize]
+  /// does); an OAuth redirect on [links] only tells this class the outcome
+  /// is on its way. The remaining parameters are seams for tests:
+  /// [platform] picks the native or the OAuth path (default: the running
+  /// platform), [lifecycle] reports the app returning to the foreground,
+  /// [launchUrl] opens the provider's page, [oauthGrace] is how long a
+  /// return to the app may precede the redirect before the attempt counts
+  /// as cancelled, and [oauthCallbackTimeout] bounds the wait for a session
+  /// once the redirect has arrived.
   SupabaseForgeAuth(
     this._auth, {
     this._google,
+    this._apple,
     String emailRedirectUrl = '',
     Stream<Uri>? links,
+    TargetPlatform? platform,
+    Stream<AppLifecycleState>? lifecycle,
+    Future<bool> Function(Uri url)? launchUrl,
+    this._oauthGrace = const Duration(seconds: 2),
+    this._oauthCallbackTimeout = const Duration(seconds: 30),
   }) : assert(
          isValidRedirectUrl(emailRedirectUrl),
          'emailRedirectUrl "$emailRedirectUrl" is not a valid URL. A scheme '
@@ -142,8 +183,44 @@ class SupabaseForgeAuth implements ForgeAuth {
          'application id with an underscore cannot be used as is: drop '
          'the underscore (com.example.myapp://auth-callback).',
        ),
-       _redirect = emailRedirectUrl.isEmpty ? null : emailRedirectUrl {
-    _links = links?.listen((uri) => unawaited(handleLink(uri)));
+       _redirect = emailRedirectUrl.isEmpty ? null : emailRedirectUrl,
+       _nativeApple = platform != null
+           ? _isApplePlatform(platform)
+           : !kIsWeb && _isApplePlatform(defaultTargetPlatform),
+       _lifecycle = lifecycle ?? _bindingLifecycle(),
+       _launch = launchUrl ?? _launchInBrowser {
+    _links = links?.listen((uri) {
+      _oauthLink?.call(uri);
+      unawaited(handleLink(uri));
+    });
+  }
+
+  static bool _isApplePlatform(TargetPlatform platform) =>
+      platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+
+  /// The app's lifecycle as a stream, one [AppLifecycleListener] per
+  /// listener.
+  static Stream<AppLifecycleState> _bindingLifecycle() => Stream.multi((c) {
+    final listener = AppLifecycleListener(onStateChange: c.add);
+    c.onCancel = listener.dispose;
+  });
+
+  /// What supabase_flutter's `signInWithOAuth` does for every provider but
+  /// Google on Android: a Custom Tab (Android) or the browser.
+  static Future<bool> _launchInBrowser(Uri url) => launcher.launchUrl(url);
+
+  /// Whether [uri] is an OAuth redirect: a PKCE `code`, or the `error`
+  /// GoTrue appends when the provider or the link failed (the parameters
+  /// supabase_flutter looks for).
+  static bool isOAuthCallback(Uri uri) {
+    final fragment = Uri.splitQueryString(uri.fragment);
+    bool has(String key) =>
+        uri.queryParameters.containsKey(key) || fragment.containsKey(key);
+    return has('code') ||
+        has('access_token') ||
+        has('error') ||
+        has('error_code') ||
+        has('error_description');
   }
 
   /// Whether [url] can serve as the mails' redirect: empty (the project's
@@ -160,8 +237,17 @@ class SupabaseForgeAuth implements ForgeAuth {
 
   final sb.GoTrueClient _auth;
   final GoogleIdTokenSource? _google;
+  final AppleIdTokenSource? _apple;
   final String? _redirect;
+  final bool _nativeApple;
+  final Stream<AppLifecycleState> _lifecycle;
+  final Future<bool> Function(Uri url) _launch;
+  final Duration _oauthGrace;
+  final Duration _oauthCallbackTimeout;
   StreamSubscription<Uri>? _links;
+
+  /// Set while an Apple OAuth attempt waits, to hear its redirect arrive.
+  void Function(Uri uri)? _oauthLink;
 
   /// States this class adds to Supabase's own: mail links that failed.
   final _extra = StreamController<ForgeAuthState>.broadcast();
@@ -172,10 +258,26 @@ class SupabaseForgeAuth implements ForgeAuth {
     session: _session(_auth.currentUser),
   );
 
+  /// Supabase reports some failures as errors on its auth stream (an
+  /// `error=` OAuth redirect, a failed refresh). The awaited calls already
+  /// turn those into results, so [changes] drops them rather than putting
+  /// every app's stream listener into an error state; they are logged.
   @override
   Stream<ForgeAuthState> get changes async* {
     yield current;
-    yield* _merge(_auth.onAuthStateChange.map(mapState), _extra.stream);
+    yield* _merge(
+      _auth.onAuthStateChange.map(mapState).handleError(logAuthStreamError),
+      _extra.stream,
+    );
+  }
+
+  /// Logs an auth-stream error by type and codes only: messages can echo
+  /// request details, so they stay out of the log.
+  static void logAuthStreamError(Object error) {
+    final detail = error is sb.AuthException
+        ? ' code=${error.code} status=${error.statusCode}'
+        : '';
+    debugPrint('forge_core: auth stream error ${error.runtimeType}$detail');
   }
 
   /// Stops watching links. Apps live as long as the process; tests call it.
@@ -273,6 +375,221 @@ class SupabaseForgeAuth implements ForgeAuth {
       return _success(response.user);
     });
   }
+
+  @override
+  Future<ForgeAuthResult> signInWithApple() async {
+    if (_apple == null) return _appleMisconfigured;
+    if (!_nativeApple) return _appleOAuth(link: false);
+    final token = await _appleToken();
+    if (token is ForgeAuthResult) return token;
+    token as AppleIdToken;
+    final result = await _guard(() async {
+      final response = await _auth.signInWithIdToken(
+        provider: sb.OAuthProvider.apple,
+        idToken: token.idToken,
+        nonce: token.rawNonce,
+      );
+      return _success(response.user);
+    });
+    if (result is ForgeAuthSuccess) await _saveAppleName(token);
+    return result;
+  }
+
+  @override
+  Future<ForgeAuthResult> linkApple() async {
+    if (_auth.currentSession == null) {
+      return const ForgeAuthFailure(
+        ForgeAuthError.sessionMissing,
+        'Sign in before linking another method',
+      );
+    }
+    if (_apple == null) return _appleMisconfigured;
+    if (!_nativeApple) return _appleOAuth(link: true);
+    final token = await _appleToken();
+    if (token is ForgeAuthResult) return token;
+    token as AppleIdToken;
+    return _guard(() async {
+      final response = await _auth.linkIdentityWithIdToken(
+        provider: sb.OAuthProvider.apple,
+        idToken: token.idToken,
+        nonce: token.rawNonce,
+      );
+      return _success(response.user);
+    });
+  }
+
+  static const _appleMisconfigured = ForgeAuthFailure(
+    ForgeAuthError.misconfigured,
+    'Sign in with Apple is not configured for this build',
+  );
+
+  /// The Apple identity token, or the [ForgeAuthResult] to return instead.
+  Future<Object> _appleToken() async {
+    try {
+      return await _apple!.idToken();
+    } on AppleIdTokenException catch (e) {
+      return switch (e.code) {
+        AppleIdTokenFailure.cancelled => const ForgeAuthCancelled(),
+        AppleIdTokenFailure.misconfigured => ForgeAuthFailure(
+          ForgeAuthError.misconfigured,
+          e.message,
+        ),
+        // No Apple-specific value: `googleUnavailable` would be a lie and a
+        // new enum value would break apps' exhaustive switches.
+        AppleIdTokenFailure.unavailable || AppleIdTokenFailure.unknown =>
+          ForgeAuthFailure(ForgeAuthError.unknown, e.message),
+      };
+    }
+  }
+
+  /// Apple sends the user's name only on the first native sign-in to the
+  /// app and never puts it in the token, so keep it in the user's metadata
+  /// while it is here. Best effort: the sign-in has already succeeded.
+  Future<void> _saveAppleName(AppleIdToken token) async {
+    final given = token.givenName?.trim() ?? '';
+    final family = token.familyName?.trim() ?? '';
+    if (given.isEmpty && family.isEmpty) return;
+    try {
+      await _auth.updateUser(
+        sb.UserAttributes(
+          data: {
+            'full_name': [given, family].where((p) => p.isNotEmpty).join(' '),
+            if (given.isNotEmpty) 'given_name': given,
+            if (family.isNotEmpty) 'family_name': family,
+          },
+        ),
+      );
+    } catch (_) {
+      // Losing the name is better than failing a sign-in that worked.
+    }
+  }
+
+  /// Supabase's Apple OAuth flow, awaited: opens the provider page, then
+  /// waits for the session the redirect brings back (supabase_flutter
+  /// exchanges its `code` and emits `signedIn`; an `error` redirect arrives
+  /// as an error on the same stream). Returning to the app with no redirect
+  /// within [_oauthGrace] means the user closed the tab: cancelled.
+  Future<ForgeAuthResult> _appleOAuth({required bool link}) async {
+    if (_redirect == null) {
+      // GoTrue would send the browser to the Site URL, a web page, and the
+      // app would never hear back.
+      return const ForgeAuthFailure(
+        ForgeAuthError.misconfigured,
+        'Sign in with Apple outside iOS needs the app\'s redirect URL',
+      );
+    }
+    final outcome = Completer<ForgeAuthResult>();
+    void finish(ForgeAuthResult result) {
+      if (!outcome.isCompleted) outcome.complete(result);
+    }
+
+    // The auth stream replays its latest event to every new listener; that
+    // one predates this attempt, so nothing counts until the page is open
+    // (the replay is delivered in the first microtask after listening,
+    // long before the user can finish on Apple's page).
+    var armed = false;
+    Timer? timer;
+    var redirected = false;
+    final states = _auth.onAuthStateChange.listen(
+      (state) {
+        if (!armed) return;
+        final user = state.session?.user;
+        if (user == null) return;
+        final done = link
+            // The link's code exchange emits `signedIn` (a new session for
+            // the same user); accept `userUpdated` too.
+            ? (state.event == sb.AuthChangeEvent.signedIn ||
+                      state.event == sb.AuthChangeEvent.userUpdated) &&
+                  (user.identities ?? const []).any(
+                    (i) => i.provider == 'apple',
+                  )
+            : state.event == sb.AuthChangeEvent.signedIn;
+        if (done) finish(_success(user));
+      },
+      onError: (Object error) {
+        if (armed) finish(oauthFailure(error));
+      },
+    );
+    StreamSubscription<AppLifecycleState>? resumes;
+    try {
+      final response = link
+          ? await _auth.getLinkIdentityUrl(
+              sb.OAuthProvider.apple,
+              redirectTo: _redirect,
+            )
+          : await _auth.getOAuthSignInUrl(
+              provider: sb.OAuthProvider.apple,
+              redirectTo: _redirect,
+            );
+      if (!await _launch(Uri.parse(response.url))) {
+        return const ForgeAuthFailure(
+          ForgeAuthError.unknown,
+          'Could not open the Apple sign-in page',
+        );
+      }
+      armed = true;
+      _oauthLink = (uri) {
+        if (!isOAuthCallback(uri)) return;
+        redirected = true;
+        timer?.cancel();
+        timer = Timer(
+          _oauthCallbackTimeout,
+          () => finish(
+            const ForgeAuthFailure(
+              ForgeAuthError.unknown,
+              'No session arrived after the Apple redirect',
+            ),
+          ),
+        );
+      };
+      resumes = _lifecycle.listen((state) {
+        if (state != AppLifecycleState.resumed || redirected) return;
+        timer?.cancel();
+        timer = Timer(_oauthGrace, () => finish(const ForgeAuthCancelled()));
+      });
+      return await outcome.future;
+    } on sb.AuthException catch (e) {
+      return ForgeAuthFailure(mapAuthException(e), describe(e));
+    } catch (e) {
+      // launchUrl throws a PlatformException when nothing can open the URL.
+      return ForgeAuthFailure(ForgeAuthError.unknown, '$e');
+    } finally {
+      timer?.cancel();
+      _oauthLink = null;
+      await states.cancel();
+      await resumes?.cancel();
+    }
+  }
+
+  /// An error on the auth stream during an OAuth attempt → its result.
+  /// supabase_flutter turns an `?error=…&error_code=…` redirect into an
+  /// [sb.AuthException] whose `code` is the redirect's `error` and whose
+  /// `statusCode` is its `error_code`, so both are consulted. Apple's
+  /// "Cancel" on its web page comes back as an error redirect, not a
+  /// silent return.
+  static ForgeAuthResult oauthFailure(Object error) {
+    if (error is! sb.AuthException) {
+      return ForgeAuthFailure(ForgeAuthError.unknown, '$error');
+    }
+    final codes = [error.statusCode, error.code].nonNulls;
+    if (codes.any(_oauthCancelCodes.contains)) {
+      return const ForgeAuthCancelled();
+    }
+    var mapped = mapAuthException(error);
+    for (final code in codes) {
+      if (mapped != ForgeAuthError.unknown) break;
+      mapped = mapAuthException(sb.AuthException(error.message, code: code));
+    }
+    return ForgeAuthFailure(mapped, describe(error));
+  }
+
+  /// What a user backing out of the provider's page is reported as:
+  /// OAuth's `access_denied`, and Apple's own `user_cancelled_authorize`
+  /// should GoTrue pass it through.
+  static const _oauthCancelCodes = {
+    'access_denied',
+    'user_cancelled_authorize',
+  };
 
   @override
   Future<ForgeAuthResult> unlinkIdentity(ForgeIdentity identity) =>

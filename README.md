@@ -11,8 +11,8 @@ data helper arrive ticket by ticket (Jira project `FC`).
 
 ## What it owns
 
-- Google and email/password sign-in, session state and identity linking
-  (Apple when an iOS app exists)
+- Google, Apple and email/password sign-in, session state and identity
+  linking
 - In-app account deletion, including the server-side purge
 - A typed repository helper over a generic jsonb `entries` table
 
@@ -29,6 +29,7 @@ by design but never committed. They reach the app as `--dart-define`s:
 | `FORGE_SUPABASE_URL` | `https://<ref>.supabase.co` |
 | `FORGE_SUPABASE_PUBLISHABLE_KEY` | the project's `sb_publishable_…` key |
 | `FORGE_GOOGLE_WEB_CLIENT_ID` | the Google Cloud **Web** OAuth client ID (empty if no Google sign-in) |
+| `FORGE_APPLE_SIGN_IN` | `true` to offer Sign in with Apple (absent or `false`: off) |
 
 Locally, keep them in a gitignored JSON file and build with
 `flutter run --dart-define-from-file=config/dev.json`:
@@ -68,6 +69,15 @@ Google Cloud and Supabase setup in
 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md). It is offered
 only when `FORGE_GOOGLE_WEB_CLIENT_ID` is set; otherwise the call returns
 `ForgeAuthError.misconfigured` without showing any UI.
+
+Sign in with Apple (`signInWithApple()`, `linkApple()`) returns the same
+results. On iOS and macOS it is Apple's native sheet; on Android it is
+Supabase's Apple OAuth page in a browser tab, and the call waits until the
+redirect brings the session back (`ForgeAuthCancelled` if the user returns
+to the app without finishing). It is offered only when
+`FORGE_APPLE_SIGN_IN=true`, and the Android flow also needs
+`authRedirectUrl`; the Apple Developer and Supabase setup is in
+[`docs/apple-setup.md`](docs/apple-setup.md).
 
 Email and password go through the same result type, plus
 `ForgeAuthEmailSent` for the steps that wait on an inbox:

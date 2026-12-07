@@ -210,6 +210,13 @@ class FakeForgeAuth implements ForgeAuth {
   /// How many times [signInWithGoogle] was called.
   int googleSignIns = 0;
 
+  /// What [signInWithApple] returns next. Defaults to signing in
+  /// [fakeSession].
+  ForgeAuthResult appleResult = const ForgeAuthSuccess(fakeSession);
+
+  /// How many times [signInWithApple] was called.
+  int appleSignIns = 0;
+
   /// Scripted results for the email flows. Defaults: sign-up and resend
   /// report a confirmation mail, reset reports a reset mail, sign-in and
   /// password update sign [fakeSession] in.
@@ -219,11 +226,14 @@ class FakeForgeAuth implements ForgeAuth {
   ForgeAuthResult? resetResult;
   ForgeAuthResult updatePasswordResult = const ForgeAuthSuccess(fakeSession);
 
-  /// Scripted results for linking. Defaults: linking Google adds a Google
-  /// identity to the current session; unlinking removes the given one.
+  /// Scripted results for linking. Defaults: linking Google (or Apple)
+  /// adds a Google (or Apple) identity to the current session; unlinking
+  /// removes the given one.
   ForgeAuthResult? linkGoogleResult;
+  ForgeAuthResult? linkAppleResult;
   ForgeAuthResult? unlinkResult;
   int linkGoogleCalls = 0;
+  int linkAppleCalls = 0;
   final List<ForgeIdentity> unlinks = [];
 
   /// What [handleLink] returns for a link that carries a token. Default:
@@ -321,6 +331,14 @@ class FakeForgeAuth implements ForgeAuth {
   }
 
   @override
+  Future<ForgeAuthResult> signInWithApple() async {
+    appleSignIns++;
+    final result = appleResult;
+    if (result is ForgeAuthSuccess) signIn(result.session);
+    return result;
+  }
+
+  @override
   Future<ForgeAuthResult> signUpWithEmail(String email, String password) async {
     signUps.add((email, password));
     return _settle(
@@ -357,7 +375,20 @@ class FakeForgeAuth implements ForgeAuth {
   @override
   Future<ForgeAuthResult> linkGoogle() async {
     linkGoogleCalls++;
-    final scripted = linkGoogleResult;
+    return _link(linkGoogleResult, ForgeIdentityProvider.google);
+  }
+
+  @override
+  Future<ForgeAuthResult> linkApple() async {
+    linkAppleCalls++;
+    return _link(linkAppleResult, ForgeIdentityProvider.apple);
+  }
+
+  /// [scripted], or [provider]'s identity added to the current session.
+  ForgeAuthResult _link(
+    ForgeAuthResult? scripted,
+    ForgeIdentityProvider provider,
+  ) {
     if (scripted != null) return _update(scripted);
     final session = _current.session;
     if (session == null) {
@@ -374,9 +405,9 @@ class FakeForgeAuth implements ForgeAuth {
       identities: [
         ...session.identities,
         ForgeIdentity(
-          id: 'fake-google',
-          identityId: 'fake-google-link',
-          provider: ForgeIdentityProvider.google,
+          id: 'fake-${provider.name}',
+          identityId: 'fake-${provider.name}-link',
+          provider: provider,
           email: session.email,
         ),
       ],

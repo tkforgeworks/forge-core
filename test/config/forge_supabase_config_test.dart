@@ -8,6 +8,8 @@ void main() {
       expect(config.url, isEmpty);
       expect(config.isConfigured, isFalse);
       expect(config.hasGoogle, isFalse);
+      expect(config.appleSignIn, isFalse);
+      expect(config.hasApple, isFalse);
       expect(config.toString(), 'ForgeSupabaseConfig(unconfigured)');
     });
 
@@ -39,6 +41,43 @@ void main() {
           publishableKey: 'sb_publishable_x',
           googleWebClientId: '123.apps.googleusercontent.com',
         ),
+      );
+    });
+
+    test('Apple is a flag, and needs a configured project too', () {
+      const base = ForgeSupabaseConfig(
+        url: 'https://abc.supabase.co',
+        publishableKey: 'sb_publishable_x',
+      );
+      expect(base.hasApple, isFalse);
+      const withApple = ForgeSupabaseConfig(
+        url: 'https://abc.supabase.co',
+        publishableKey: 'sb_publishable_x',
+        appleSignIn: true,
+      );
+      expect(withApple.hasApple, isTrue);
+      expect(withApple.hasGoogle, isFalse);
+      expect(withApple, isNot(equals(base)));
+      expect(withApple.hashCode, isNot(base.hashCode));
+      expect(
+        withApple,
+        const ForgeSupabaseConfig(
+          url: 'https://abc.supabase.co',
+          publishableKey: 'sb_publishable_x',
+          appleSignIn: true,
+        ),
+      );
+      expect(
+        const ForgeSupabaseConfig(
+          url: '',
+          publishableKey: '',
+          appleSignIn: true,
+        ).hasApple,
+        isFalse,
+      );
+      expect(
+        withApple.toString(),
+        'ForgeSupabaseConfig(https://abc.supabase.co, apple)',
       );
     });
 
@@ -85,6 +124,7 @@ void main() {
         ForgeSupabaseConfig.googleWebClientIdDefine,
         'FORGE_GOOGLE_WEB_CLIENT_ID',
       );
+      expect(ForgeSupabaseConfig.appleSignInDefine, 'FORGE_APPLE_SIGN_IN');
     });
   });
 }

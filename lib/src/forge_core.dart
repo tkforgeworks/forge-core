@@ -2,6 +2,7 @@ import 'package:app_links/app_links.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
 import 'account/forge_accounts.dart';
+import 'auth/apple_id_token_source.dart';
 import 'auth/forge_auth.dart';
 import 'auth/google_id_token_source.dart';
 import 'config/forge_supabase_config.dart';
@@ -22,15 +23,20 @@ import 'data/forge_entries_repository.dart';
 class ForgeCore {
   /// Wraps an already-created client. [initialize] is the usual path; this
   /// one is for tests and for apps that set Supabase up themselves. Pass
-  /// [google] to offer Google sign-in (tests pass a fake source).
+  /// [google] to offer Google sign-in and [apple] to offer Sign in with
+  /// Apple (tests pass fake sources). Apple's OAuth flow on Android needs
+  /// supabase_flutter's deep-link handling (`Supabase.initialize`) to
+  /// exchange the redirect for a session.
   ForgeCore.withClient(
     this.client,
     this.config, {
     GoogleIdTokenSource? google,
+    AppleIdTokenSource? apple,
     Stream<Uri>? links,
   }) : auth = SupabaseForgeAuth(
          client.auth,
          google: google,
+         apple: apple,
          emailRedirectUrl: config.authRedirectUrl,
          links: links,
        ) {
@@ -39,7 +45,8 @@ class ForgeCore {
 
   /// Initialises Supabase for [config] (PKCE auth flow, session persisted on
   /// the device, deep links handled) and returns the handle. Google sign-in
-  /// is offered when the config has a web client ID.
+  /// is offered when the config has a web client ID, Sign in with Apple when
+  /// it has the Apple flag.
   static Future<ForgeCore> initialize(
     ForgeSupabaseConfig config, {
     bool debug = false,
@@ -56,9 +63,13 @@ class ForgeCore {
       google: config.hasGoogle
           ? PluginGoogleIdTokenSource(serverClientId: config.googleWebClientId)
           : null,
-      // Mail links carry their token (FC-13); supabase_flutter watches the
-      // same stream for the `code` links of the older redirect flow and
-      // ignores these, so each link is handled exactly once.
+      apple: config.hasApple ? PluginAppleIdTokenSource() : null,
+      // Mail links carry their token (FC-13) and SupabaseForgeAuth verifies
+      // them. supabase_flutter watches the same stream for OAuth redirects
+      // (`code`, or `error`; Apple on Android, FC-14), exchanges the code
+      // and reports errors on the auth stream, and ignores mail links;
+      // SupabaseForgeAuth leaves those redirects to it, so each link is
+      // handled exactly once.
       links: AppLinks().uriLinkStream,
     );
   }
